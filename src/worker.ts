@@ -32,12 +32,26 @@ import { StorageService } from './modules/media/storage.service';
 const log = (msg: string, extra?: unknown) =>
   console.log(`[worker] ${msg}`, extra ?? '');
 
-// Anti-ban: cada child é enfileirado com delay escalonado (em vez de sleep dentro do job)
-const SEND_DELAY_MIN_MS = 15000;
-const SEND_DELAY_MAX_MS = 30000;
+// Anti-ban: cada child é enfileirado com delay escalonado (em vez de sleep dentro do job).
+// Envio em grupo: 60-120s entre um grupo e o próximo (era 15-30s; 16/12/2026 o 1258 caiu
+// depois de 268 envios com mediana de 20s entre eles). Ajustável por env sem mexer em código.
+// Rename/descrição/foto (group update) mantém 15-30s.
+const envMs = (name: string, fallback: number) => {
+  const v = Number(process.env[name]);
+  return Number.isFinite(v) && v >= 0 ? v : fallback;
+};
+const SEND_DELAY_MIN_MS = envMs('SEND_DELAY_MIN_MS', 60_000);
+const SEND_DELAY_MAX_MS = Math.max(SEND_DELAY_MIN_MS, envMs('SEND_DELAY_MAX_MS', 120_000));
+const UPDATE_DELAY_MIN_MS = envMs('UPDATE_DELAY_MIN_MS', 15_000);
+const UPDATE_DELAY_MAX_MS = Math.max(UPDATE_DELAY_MIN_MS, envMs('UPDATE_DELAY_MAX_MS', 30_000));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const randomDelay = () =>
-  SEND_DELAY_MIN_MS + Math.floor(Math.random() * (SEND_DELAY_MAX_MS - SEND_DELAY_MIN_MS + 1));
+const randomBetween = (min: number, max: number) => min + Math.floor(Math.random() * (max - min + 1));
+const randomDelay = () => randomBetween(SEND_DELAY_MIN_MS, SEND_DELAY_MAX_MS);
+const randomUpdateDelay = () => randomBetween(UPDATE_DELAY_MIN_MS, UPDATE_DELAY_MAX_MS);
+
+// Cursor global do rodízio: segue girando entre disparos (não volta ao pool[0] a cada
+// schedule), senão 3 schedules no mesmo minuto mandariam o 1º grupo pelo mesmo número.
+let roundRobinCursor = 0;
 
 const connection = new IORedis({
   host: process.env.REDIS_HOST ?? 'localhost',
@@ -217,9 +231,19 @@ const sendOrchestratorWorker = new Worker<SendMessageJobData>(
       );
     }
 
-    // Anti-ban: delay escalonado entre children (3-7s entre cada)
+    // Anti-ban: delay escalonado entre children (SEND_DELAY_MIN_MS-SEND_DELAY_MAX_MS entre cada)
     let cumulativeDelay = 0;
     const runId = `${scheduleId}-${Date.now()}`;
+
+    // Round-robin de instância por grupo: grupo[0]→pool[0], grupo[1]→pool[1], ...
+    // Sem isso, todo grupo tentava a MESMA ordem de pool (a instância mais
+    // saudável primeiro), e o tráfego real convergia quase todo pra 1 número só.
+    // O pool inteiro continua como fallback em getOrderedPool se a atribuída falhar.
+    const instancePool = await getOrderedPool(prisma, tenantId);
+    const rrStart = roundRobinCursor;
+    roundRobinCursor += targets.length;
+    const assignedInstanceFor = (idx: number): string | undefined =>
+      instancePool.length ? instancePool[(rrStart + idx) % instancePool.length].instanceName : undefined;
 
     await flowProducer.add({
       name: `finalize-${runId}`,
@@ -243,6 +267,7 @@ const sendOrchestratorWorker = new Worker<SendMessageJobData>(
             scheduleId,
             tenantId,
             groupRemoteId,
+            assignedInstanceName: assignedInstanceFor(idx),
           } satisfies SendMessageSingleJobData,
           opts: {
             delay: cumulativeDelay,
@@ -257,6 +282,9 @@ const sendOrchestratorWorker = new Worker<SendMessageJobData>(
         };
       }),
     });
+    log(
+      `orchestrator round-robin: pool=[${instancePool.map((p) => p.instanceName).join(', ')}] para ${targets.length} grupos`,
+    );
 
     log(
       `orchestrator enqueued ${targets.length} children for schedule ${scheduleId}, last delay=${cumulativeDelay}ms`,
@@ -319,7 +347,7 @@ async function sendMessageToGroup(
 const sendSingleWorker = new Worker<SendMessageSingleJobData>(
   QUEUE_SEND_MESSAGE_SINGLE,
   async (job) => {
-    const { scheduleId, tenantId, groupRemoteId } = job.data;
+    const { scheduleId, tenantId, groupRemoteId, assignedInstanceName } = job.data;
 
     const sched = await prisma.schedule.findFirst({
       where: { id: scheduleId, tenantId },
@@ -342,7 +370,10 @@ const sendSingleWorker = new Worker<SendMessageSingleJobData>(
     const tenant = await prisma.tenant.findUnique({ where: { id: tenantId } });
     const failureWebhookUrl = tenant?.failureWebhookUrl;
 
-    const pool = await getOrderedPool(prisma, tenantId, sched.instanceName);
+    // Round-robin: usa a instância atribuída pelo orchestrator (grupo idx % pool)
+    // como primária. Sem assignedInstanceName (jobs antigos na fila, ou schedule
+    // legado), cai pro comportamento anterior (sched.instanceName).
+    const pool = await getOrderedPool(prisma, tenantId, assignedInstanceName ?? sched.instanceName);
 
     if (pool.length > 0) {
       const errors: string[] = [];
@@ -485,7 +516,7 @@ async function runRotationGroupUpdate(
     }
 
     // Primeiro grupo sai na hora (ativo do shortlink = quem está recebendo gente agora)
-    if (idx > 0) await sleep(randomDelay());
+    if (idx > 0) await sleep(randomUpdateDelay());
 
     const item = { ...sched, groupRemoteId: g.remoteId, newName };
     const candidates = pool.length
@@ -541,7 +572,7 @@ const updateWorker = new Worker<UpdateGroupJobData>(
       return;
     }
 
-    const wait = randomDelay();
+    const wait = randomUpdateDelay();
     log(`anti-ban delay ${wait}ms before group update ${sched.groupRemoteId}`);
     await sleep(wait);
 

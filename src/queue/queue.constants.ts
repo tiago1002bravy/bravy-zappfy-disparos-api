@@ -12,6 +12,11 @@ export interface SendMessageSingleJobData {
   scheduleId: string;
   tenantId: string;
   groupRemoteId: string;
+  // Round-robin: instância atribuída a este grupo pelo orchestrator (índice do
+  // grupo no batch % tamanho do pool). Tentada primeiro; o pool inteiro continua
+  // disponível como fallback se ela falhar. Sem isso, todo grupo tentava a mesma
+  // ordem de pool e o tráfego convergia pra 1 instância só (a mais saudável).
+  assignedInstanceName?: string;
 }
 
 export interface SendMessageFinalizeJobData {
