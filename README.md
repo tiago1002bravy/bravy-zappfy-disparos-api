@@ -115,6 +115,17 @@ Lista interativa: `https://grupos-api.bravy.com.br/docs` (Swagger UI). OpenAPI J
 
 - `GET/POST/PATCH/DELETE /group-update-schedules`
 
+### Monitoramento (somente leitura)
+
+Únicas rotas abertas pra API Key restrita. Crie a chave com `POST /api-keys` e `{"name": "...", "scopes": ["monitoring:read"]}`: ela recebe 403 em todo o resto. Chave com `scopes` vazio ou `["*"]` continua com acesso total.
+
+- `GET /monitoring/links` — grupo atual, futuros e anteriores que recebem disparo, por link
+- `GET /monitoring/chips` — números do pool e conexão testada na hora
+- `GET /monitoring/links/:slug/coverage` — quais números são admin em cada grupo, grupo suspenso, convite quebrado (cache de 5 min; repita se `complete: false`)
+- `GET /monitoring/links/:slug/dispatches?date=AAAA-MM-DD` — disparos do dia e resultado por grupo
+
+Todas devolvem `alerts`, com os problemas já em texto.
+
 ### Outros
 
 - `GET /executions` — histórico global

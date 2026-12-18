@@ -47,6 +47,15 @@ export interface ZappfyGroupInfo {
   pictureUrl?: string;
 }
 
+export interface ZappfyGroupRoster {
+  name: string;
+  participants: number;
+  onlyAdminsSend: boolean;
+  suspended: boolean;
+  members: Set<string>;
+  admins: Set<string>;
+}
+
 export interface ZappfyUpdateGroupOpts {
   groupId: string;
   name?: string;
@@ -200,6 +209,62 @@ export class ZappfyClient {
       description: (g?.Topic as string) ?? (g?.description as string) ?? (g?.desc as string) ?? undefined,
       pictureUrl: (g?.imgUrl as string) ?? (g?.pictureUrl as string) ?? undefined,
     };
+  }
+
+  /** Estado da conexão do número (GET /instance/status). Só leitura. */
+  async getInstanceStatus(token: string, timeoutMs = 10_000): Promise<{ connected: boolean; phone: string | null }> {
+    const { data } = await this.http(token, timeoutMs).get('/instance/status');
+    const phone = String(data?.instance?.owner ?? '').replace(/@.*$/, '').replace(/\D/g, '');
+    return { connected: data?.instance?.status === 'connected', phone: phone || null };
+  }
+
+  /**
+   * Quem está no grupo e quem é admin. Diferente de getGroupInfo, guarda o papel
+   * de cada participante e não mexe com link de convite. Só leitura.
+   */
+  async getGroupRoster(token: string, groupId: string, timeoutMs = 15_000): Promise<ZappfyGroupRoster> {
+    const { data } = await this.http(token, timeoutMs).post('/group/info', {
+      groupjid: groupId,
+      getInviteLink: false,
+      force: true,
+    });
+    const g = data?.group ?? data;
+    const raw = g?.Participants as Array<Record<string, unknown>> | undefined;
+    if (!Array.isArray(raw)) throw new Error('resposta sem participantes');
+    const admins = new Set<string>();
+    const members = new Set<string>();
+    for (const p of raw) {
+      const phone = String(p.PhoneNumber ?? '').replace(/@.*$/, '').replace(/\D/g, '');
+      if (!phone) continue;
+      members.add(phone);
+      if (p.IsAdmin || p.IsSuperAdmin) admins.add(phone);
+    }
+    return {
+      name: String(g?.Name ?? ''),
+      participants: raw.length,
+      onlyAdminsSend: Boolean(g?.IsAnnounce),
+      suspended: Boolean(g?.Suspended),
+      members,
+      admins,
+    };
+  }
+
+  /**
+   * Pra qual grupo um convite leva. `null` = convite revogado ou inválido.
+   * Lança erro quando não deu pra consultar (não confundir com convite ruim).
+   */
+  async getInviteTarget(token: string, inviteUrl: string, timeoutMs = 10_000): Promise<string | null> {
+    const invitecode = inviteUrl.split('?')[0].replace(/\/+$/, '').split('/').pop();
+    try {
+      const { data } = await this.http(token, timeoutMs).post('/group/inviteInfo', { invitecode });
+      const g = data?.group ?? data;
+      return String(g?.JID ?? g?.id ?? '') || null;
+    } catch (err) {
+      // A Uazapi responde 500 com o motivo no corpo quando o convite não vale mais.
+      const body = axios.isAxiosError(err) ? JSON.stringify(err.response?.data ?? '') : '';
+      if (/invite link/i.test(body) && /revoked|invalid|expired/i.test(body)) return null;
+      throw err;
+    }
   }
 
   async updateGroupName(token: string, groupId: string, name: string) {

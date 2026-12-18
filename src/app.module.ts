@@ -23,6 +23,7 @@ import { MetaModule } from './modules/meta/meta.module';
 import { HealthModule } from './modules/health/health.module';
 import { InstancesModule } from './modules/instances/instances.module';
 import { StatsModule } from './modules/stats/stats.module';
+import { MonitoringModule } from './modules/monitoring/monitoring.module';
 import { ContactsModule } from './modules/contacts/contacts.module';
 import { WabaTemplatesModule } from './modules/waba-templates/waba-templates.module';
 import { CampaignsModule } from './modules/campaigns/campaigns.module';
@@ -61,6 +62,7 @@ import { RequestLoggerMiddleware } from './common/middleware/request-logger.midd
     HealthModule,
     InstancesModule,
     StatsModule,
+    MonitoringModule,
     ContactsModule,
     WabaTemplatesModule,
     CampaignsModule,
