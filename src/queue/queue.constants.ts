@@ -65,3 +65,10 @@ export interface CampaignSendJobData {
   campaignId: string;
   tenantId: string;
 }
+
+export const QUEUE_OPT_OUT_SYNC = 'opt-out-sync';
+
+export interface OptOutSyncJobData {
+  // Presente no trigger manual (só o tenant); ausente no repeatable (varre todos)
+  tenantId?: string;
+}

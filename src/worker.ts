@@ -26,6 +26,7 @@ import { createContactSyncWorker, registerContactSyncRepeatables } from './worke
 import { createCampaignWorkers } from './workers/campaign.worker';
 import { createFlowWorkers, registerFlowScheduler } from './workers/flow.worker';
 import { createGroupBufferWorker, registerGroupBufferRepeatables } from './workers/group-buffer.worker';
+import { createOptOutSyncWorker, registerOptOutSyncRepeatables } from './workers/opt-out-sync.worker';
 import { CloudApiClient } from './modules/meta/cloud-api.client';
 import { StorageService } from './modules/media/storage.service';
 
@@ -673,6 +674,12 @@ registerGroupBufferRepeatables(connection).catch((err) =>
   log(`failed to register group-buffer repeatables: ${(err as Error).message}`),
 );
 
+// Opt-out ("Não quero mais receber") lido do inbox Chat BullQ a cada 5 min
+const optOutSyncWorker = createOptOutSyncWorker({ connection, prisma });
+registerOptOutSyncRepeatables(connection).catch((err) =>
+  log(`failed to register opt-out-sync repeatables: ${(err as Error).message}`),
+);
+
 const flowWorkers = createFlowWorkers({ connection, prisma });
 registerFlowScheduler(connection).catch((err) =>
   log(`failed to register flow scheduler: ${(err as Error).message}`),
@@ -688,6 +695,7 @@ const shutdown = async () => {
   await updateWorker.close();
   await contactSyncWorker.close();
   await groupBufferWorker.close();
+  await optOutSyncWorker.close();
   for (const w of campaignWorkers) await w.close();
   for (const w of flowWorkers) await w.close();
   await flowProducer.close();

@@ -11,6 +11,7 @@ import {
 import { FlowConfig, FlowContextData, headerContext, renderTokens } from '../modules/flows/flow-config';
 import { decryptToken } from '../common/crypto.util';
 import { normalizePhone } from '../common/phone.util';
+import { optedOutAmong } from '../common/opt-out.util';
 import { phoneCountriesOf } from '../modules/flows/flow-config';
 import { ZappfyClient } from '../modules/zappfy/zappfy.client';
 
@@ -113,6 +114,14 @@ export function createFlowWorkers(deps: { connection: IORedis; prisma: PrismaCli
         candidates.push({ phone, row });
       }
       if (candidates.length === 0) return;
+
+      // 2b. Quem pediu para não receber sai da audiência antes de virar mensagem
+      // (o worker de campanha checa de novo na hora do envio).
+      const optedOut = await optedOutAmong(prisma, tenantId, candidates.map((c) => c.phone));
+      if (optedOut.size > 0) {
+        for (let i = candidates.length - 1; i >= 0; i--) if (optedOut.has(candidates[i].phone)) candidates.splice(i, 1);
+        if (candidates.length === 0) return;
+      }
 
       // 3. Exclusão por grupo (membros do grupo NÃO recebem convite).
       // Só quem participa do grupo consegue ler os membros — tenta as conexões

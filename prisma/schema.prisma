@@ -53,6 +53,7 @@ model Tenant {
   campaignMessages     CampaignMessage[]
   flows                Flow[]
   creditEntries        CreditEntry[]
+  phoneOptOuts         PhoneOptOut[]
 }
 
 enum Role {
@@ -736,4 +737,25 @@ model Execution {
   @@index([groupUpdateScheduleId])
   @@index([tenantId, instanceName, ranAt])
   @@index([tenantId, status, ranAt])
+}
+
+// Quem pediu para não receber mais mensagem 1:1 (botão "Não quero mais receber"
+// ou resposta "sair"/"parar" nos números oficiais). Vale para o tenant inteiro:
+// o worker de campanha pula esse telefone em qualquer número e fluxo.
+// Sincronizado do inbox (Chat BullQ) a cada 5 min pelo opt-out-sync.worker.
+model PhoneOptOut {
+  id          String   @id @default(cuid())
+  tenantId    String
+  // Mesmo formato canônico de CampaignMessage.phone (normalizePhone)
+  phone       String
+  source      String   @default("chat-bullq")
+  // Texto que a pessoa mandou (ex.: "Não quero mais receber")
+  reason      String?
+  optedOutAt  DateTime
+  createdAt   DateTime @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, phone])
+  @@index([tenantId, optedOutAt])
 }

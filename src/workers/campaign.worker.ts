@@ -11,6 +11,7 @@ import { decryptToken } from '../common/crypto.util';
 import { CloudApiClient, CloudApiError, CloudApiTemplateComponent } from '../modules/meta/cloud-api.client';
 import { notifyFailure } from '../queue/webhook-notify.util';
 import { registerInChatInbox } from '../common/chat-register.util';
+import { isOptedOut } from '../common/opt-out.util';
 
 const log = (msg: string) => console.log(`[worker:campaign] ${msg}`);
 
@@ -335,6 +336,17 @@ export function createCampaignWorkers(deps: {
         await prisma.campaignMessage.update({
           where: { id: message.id },
           data: { status: 'FAILED', failedAt: new Date(), errorMessage: 'instância removida antes do envio' },
+        });
+        return;
+      }
+
+      // Pediu para não receber ("Não quero mais receber", "sair"...): nunca envia,
+      // em nenhum número do tenant. Checado na hora do envio para pegar também
+      // quem pediu depois de entrar na campanha.
+      if (await isOptedOut(prisma, tenantId, message.phone)) {
+        await prisma.campaignMessage.update({
+          where: { id: message.id },
+          data: { status: 'SKIPPED', errorCode: 'optout', errorMessage: 'pediu para não receber mais mensagens' },
         });
         return;
       }
